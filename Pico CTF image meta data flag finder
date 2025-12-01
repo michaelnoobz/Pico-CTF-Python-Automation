@@ -1,0 +1,150 @@
+import re
+import os
+
+# --- Constants for JPEG Markers ---
+# 0xFFD9 is the End of Image (EOI) marker
+EOI_MARKER = b'\xFF\xD9'
+# 0xFFFE is the Comment (COM) marker
+COM_MARKER = b'\xFF\xFE'
+
+def find_comment_segments(file_path):
+    """
+    Searches the JPEG file for Comment (COM) segments (0xFFFE) and extracts them.
+    This is a common location for embedded metadata and hidden text flags.
+    """
+    print("--- 1. Searching for Comment (COM) Segments (0xFFFE) ---")
+    try:
+        with open(file_path, 'rb') as f:
+            data = f.read()
+
+        # Find all occurrences of the COM marker
+        for match in re.finditer(COM_MARKER, data):
+            # Start index for reading the segment length
+            start_index = match.start() + 2 
+
+            # The next two bytes hold the length of the segment data.
+            length_bytes = data[start_index:start_index + 2]
+            if len(length_bytes) < 2:
+                print("Error: Incomplete COM segment header.")
+                continue
+
+            # Convert 2 bytes to integer (subtract 2 because length includes itself)
+            segment_length = int.from_bytes(length_bytes, 'big') - 2
+
+            # The actual comment data starts 2 bytes after the length bytes
+            comment_start = start_index + 2
+            comment_end = comment_start + segment_length
+
+            comment_data = data[comment_start:comment_end]
+
+            try:
+                # Attempt to decode as standard ASCII/UTF-8
+                comment_text = comment_data.decode('utf-8').strip()
+                print(f"[FOUND COMMENT]:\n{comment_text}\n")
+            except UnicodeDecodeError:
+                # If it's not standard text, show the raw hex/bytes
+                print(f"[FOUND COMMENT - RAW BYTES] (Length: {segment_length} bytes):")
+                # Print a snippet of the raw hex for investigation
+                print(comment_data.hex()[:120] + '...\n') 
+
+    except FileNotFoundError:
+        print(f"Error: File not found at {file_path}")
+    except Exception as e:
+        print(f"An error occurred while parsing COM segments: {e}")
+
+def find_data_after_eoi(file_path):
+    """
+    Searches for any data appended after the End of Image (EOI) marker (0xFFD9).
+    This is a quick way to check for basic file concatenation/stegano.
+    """
+    print("\n--- 2. Searching for Data After End of Image (EOI) Marker (0xFFD9) ---")
+    try:
+        with open(file_path, 'rb') as f:
+            data = f.read()
+
+        # Find the last EOI marker
+        eoi_index = data.rfind(EOI_MARKER)
+
+        if eoi_index == -1:
+            print("EOI Marker (0xFFD9) not found.")
+            return
+
+        # Data starts 2 bytes after the EOI marker (FF D9)
+        appended_data_start = eoi_index + 2
+        appended_data = data[appended_data_start:]
+
+        if not appended_data:
+            print("No data found appended after the EOI marker.")
+            return
+
+        print(f"Found {len(appended_data)} bytes of appended data.")
+        
+        # Try to find printable strings in the appended data
+        printable_strings = re.findall(rb'[ -~]{4,}', appended_data)
+
+        if printable_strings:
+            print("\n[POTENTIAL FLAGS IN APPENDED DATA]:")
+            for s in printable_strings:
+                print(s.decode('ascii', errors='ignore'))
+        else:
+            print("Appended data does not contain clear printable strings.")
+
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"An error occurred while parsing EOI appended data: {e}")
+
+def extract_printable_strings(file_path, min_length=4):
+    """
+    Scans the entire file for any sequence of printable ASCII characters
+    of a minimum specified length (similar to the Linux 'strings' utility).
+    """
+    print(f"\n--- 3. Scanning All Data for Printable Strings (Length >= {min_length}) ---")
+    try:
+        with open(file_path, 'rb') as f:
+            data = f.read()
+
+        # Regex matches all printable ASCII characters [space through tilde]
+        printable_strings = re.findall(rb'[ -~]{%d,}' % min_length, data)
+
+        count = 0
+        for s in printable_strings:
+            text = s.decode('ascii', errors='ignore')
+
+            # Highlight strings that might contain flag keywords
+            if 'flag' in text.lower() or 'ctf' in text.lower():
+                print(f"[!!! FLAG KEYWORD MATCH !!!]: {text}")
+                count += 1
+            elif count < 10: # Print a reasonable number of general candidates
+                 print(f"[STRING CANDIDATE]: {text}")
+                 count += 1
+            elif count == 10:
+                print(f"Skipping remaining {len(printable_strings) - 10} general string candidates...")
+                count += 1
+
+        if not printable_strings:
+             print("No significant printable ASCII strings found in the file.")
+
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"An error occurred while running strings analysis: {e}")
+
+
+if __name__ == "__main__":
+    
+    # The user must rename their target file to 'suspect.jpg'
+    target_file = 'suspect.jpg'
+    
+    if not os.path.exists(target_file):
+        print("---------------------------------------------------------")
+        print(f"!! ERROR: Target file '{target_file}' not found.")
+        print("!! Please ensure the file you want to analyze is named 'suspect.jpg' ")
+        print("!! and is located in the same directory as this script.")
+        print("---------------------------------------------------------")
+    else:
+        print(f"Analyzing file: {target_file}...\n")
+        find_comment_segments(target_file)
+        find_data_after_eoi(target_file)
+        extract_printable_strings(target_file)
+        print("\n--- Analysis Complete ---")
